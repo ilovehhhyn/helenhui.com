@@ -1,0 +1,112 @@
+# Publishes the latest commit of ilovehhhyn/helenhui at helenhui.com, without the github.io redirect.
+#
+# The source repo keeps serving ilovehhhyn.github.io/helenhui/ directly. This repo holds the
+# custom domain until 2027-01-05, when scripts/restore-custom-domain.sh in the source repo
+# moves helenhui.com back and archives this repo.
+#
+# The build uses actions/jekyll-build-pages, the same builder as the source repo's branch build,
+# so both addresses serve the same files. A cache entry keyed by the source commit marks a commit
+# as deployed, so a scheduled run with no new commit deploys nothing.
+name: Mirror helenhui to helenhui.com
+
+on:
+  schedule:
+    # Every 15 minutes. GitHub can start scheduled runs late under load.
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Deploy even if this source commit was deployed before
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  SOURCE_REPOSITORY: ilovehhhyn/helenhui
+  SOURCE_BRANCH: main
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Read the source commit
+        id: source
+        run: |
+          sha="$(git ls-remote "https://github.com/${SOURCE_REPOSITORY}.git" "refs/heads/${SOURCE_BRANCH}" | cut -f1)"
+          if [ -z "$sha" ]; then
+            echo "source branch ${SOURCE_REPOSITORY}@${SOURCE_BRANCH} was not found; check that the repo is public and the branch exists" >&2
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Check whether this commit is already deployed
+        id: marker
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: deployed-commit
+          key: deployed-${{ steps.source.outputs.sha }}
+          lookup-only: true
+
+      - name: Decide whether to deploy
+        id: decide
+        run: |
+          if [ "${{ steps.marker.outputs.cache-hit }}" = "true" ] && [ "${{ inputs.force }}" != "true" ]; then
+            echo "commit ${{ steps.source.outputs.sha }} is already deployed; nothing to do"
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check out the source commit
+        if: steps.decide.outputs.deploy == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.SOURCE_REPOSITORY }}
+          ref: ${{ steps.source.outputs.sha }}
+          path: source
+          persist-credentials: false
+
+      - name: Configure Pages
+        if: steps.decide.outputs.deploy == 'true'
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - name: Build with Jekyll
+        if: steps.decide.outputs.deploy == 'true'
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697 # v1.0.13
+        with:
+          source: ./source
+          destination: ./_site
+
+      - name: Upload the site
+        if: steps.decide.outputs.deploy == 'true'
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: ./_site
+
+      - name: Deploy to GitHub Pages
+        if: steps.decide.outputs.deploy == 'true'
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+      - name: Record the deployed commit
+        if: steps.decide.outputs.deploy == 'true'
+        run: echo "${{ steps.source.outputs.sha }}" > deployed-commit
+
+      - name: Save the deployed-commit marker
+        if: steps.decide.outputs.deploy == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: deployed-commit
+          key: deployed-${{ steps.source.outputs.sha }}
