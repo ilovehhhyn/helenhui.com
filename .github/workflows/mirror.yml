@@ -100,6 +100,24 @@ jobs:
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
+      - name: Verify that the custom domain serves the site
+        if: steps.decide.outputs.deploy == 'true'
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+        # GitHub's edge can take a few minutes to serve a new deployment, so retry for 5 minutes.
+        run: |
+          code=""
+          for attempt in $(seq 1 20); do
+            code="$(curl -s -o /dev/null --max-time 20 -w '%{http_code}' "${PAGE_URL}" || true)"
+            if [ "$code" = "200" ]; then
+              echo "${PAGE_URL} answers 200 on attempt ${attempt}"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "${PAGE_URL} answers ${code} after 20 attempts, expected 200; check this repo's Settings -> Pages" >&2
+          exit 1
+
       - name: Record the deployed commit
         if: steps.decide.outputs.deploy == 'true'
         run: echo "${{ steps.source.outputs.sha }}" > deployed-commit
